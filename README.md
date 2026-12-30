@@ -219,6 +219,10 @@ Speech2Text/
 
 这是一次挺有意思的尝试。希望它能给有相同需求的人带来一点便利。
 
+## 更新记录
+
+每次改动都记在 [CHANGELOG.md](CHANGELOG.md) 里，包括改了什么和为什么改。
+
 ## License
 
 [MIT](LICENSE)
