@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""语音转文字 · 本地网页界面
+"""听写台 · 本地网页界面
 双击 1_启动语音转文字.bat 后在浏览器里操作：拖文件 → 选引擎 → 出文字和字幕
 """
 import os
@@ -1110,7 +1110,7 @@ APPBAR = """
       </svg>
     </div>
     <div>
-      <div class="app-name">语音转文字</div>
+      <div class="app-name">听写台</div>
       <div class="app-sub">本地离线运行 · Paraformer + Whisper · 音频不出本机</div>
     </div>
   </div>
@@ -1121,7 +1121,7 @@ APPBAR = """
 SEC = '<div class="sec{}">{}</div>'
 
 
-with gr.Blocks(title="语音转文字") as demo:
+with gr.Blocks(title="听写台") as demo:
     gr.HTML(APPBAR)
 
     with gr.Row(equal_height=False, elem_classes=["workspace"]):

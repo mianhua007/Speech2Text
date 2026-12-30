@@ -416,7 +416,7 @@ def write_lrc(segs, path, title=""):
     lines = []
     if title:
         lines.append(f"[ti:{title}]")
-    lines.append("[by:本地语音转文字]")
+    lines.append("[by:听写台]")
     for text, s, _e in segs:
         lines.append(f"{fmt_lrc(s)}{text}")
     with open(path, "w", encoding="utf-8-sig") as f:
@@ -482,7 +482,7 @@ def write_lrc_pairs(segs, zh, path, title=""):
     lines = []
     if title:
         lines.append(f"[ti:{title}]")
-    lines.append("[by:本地语音转文字]")
+    lines.append("[by:听写台]")
     for i, (text, s, _e) in enumerate(segs):
         lines.append(f"{fmt_lrc(s)}{text}")
         t = _zh_at(zh, i)
