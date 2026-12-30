@@ -63,7 +63,7 @@ flowchart LR
 ### 1. 代码与依赖
 
 ```bat
-git clone <this-repo> Speech2Text
+git clone https://github.com/mianhua007/Speech2Text.git
 cd Speech2Text
 python -m venv venv
 venv\Scripts\pip install -r requirements.txt
