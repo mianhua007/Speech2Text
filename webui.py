@@ -488,7 +488,7 @@ gradio-app { display: block !important; }
 .gradio-container .tbaractions .iconbtn-copy-srt::after { content: "复制字幕"; }
 .gradio-container .tbaractions .iconbtn-copy-lrc::after { content: "复制歌词"; }
 .gradio-container .tbaractions .iconbtn-copy-proof::after { content: "复制清单"; }
-.gradio-container .tbaractions .iconbtn-save::after { content: "保存为 TXT"; }
+.gradio-container .tbaractions .iconbtn-save::after { content: "保存为 TXT / SRT / LRC"; }
 .gradio-container .tbaractions .iconbtn-trans::after { content: "只翻译当前文本"; }
 .gradio-container .tbaractions .iconbtn:hover::after { opacity: 1; }
 /* 保存结果提示独占一行，与正文框留同样间隙 */
@@ -922,9 +922,14 @@ _LANG_CN = {"zh": "中文", "yue": "粤语", "en": "英文", "ja": "日文", "ko
             "pt": "葡萄牙文", "ar": "阿拉伯文"}
 
 
-def parse_bilingual(text):
-    """把界面文本拆回 [(文件名, [(原文, 译文), ...]), ...]
-    双语时一句原文一行、一句译文一行，按顺序成对切；行数为奇数时最后一行按原文算"""
+def parse_bilingual(text, ref=None):
+    """把界面文本拆回 [(文件名, [(原文, 译文), ...], 模式, 参考时间轴), ...]
+
+    模式靠上次识别结果判断：那次出过译文就是双语（一句原文一行、一句译文一行），
+    没出过译文就是单语（一行一句）。宁可把双语稿当单语拆成一句一句，
+    也不把一份单语稿硬拼成假的原文/译文对。
+    """
+    ref = ref or {}
     blocks, name, lines = [], None, []
     for raw in text.splitlines():
         m = re.match(r"^={3,}\s*(.+?)\s*={3,}$", raw.strip())
@@ -938,10 +943,20 @@ def parse_bilingual(text):
         blocks.append((name, lines))
     elif lines:
         blocks.append(("手工修改", lines))
+
     out = []
     for nm, ls in blocks:
-        pairs = [(ls[i], ls[i + 1] if i + 1 < len(ls) else "") for i in range(0, len(ls), 2)]
-        out.append((nm, pairs))
+        segs = (ref.get(nm) or {}).get("segs") or []
+        mode = "bi" if (ref.get(nm) or {}).get("zh") else "mono"
+        # 双语稿被删成只剩原文那么长，就按单语处理，避免错位配对
+        if mode == "bi" and segs and len(ls) == len(segs):
+            mode = "mono"
+        if mode == "bi":
+            pairs = [(ls[i], ls[i + 1] if i + 1 < len(ls) else "")
+                     for i in range(0, len(ls), 2)]
+        else:
+            pairs = [(ln, "") for ln in ls]
+        out.append((nm, pairs, mode, segs))
     return out
 
 
@@ -958,64 +973,87 @@ def _timeline(pairs, ref_segs):
     return [(pairs[i][0], s0 + i * span, s0 + (i + 1) * span, pairs[i][1]) for i in range(n)]
 
 
+def _fmt_segs_body(segs):
+    """segs[(原文, 起, 止, 译文)] → (SRT 正文, LRC 正文, 双语行, 原文行, 译文行)
+    SRT 编号每个文件都从 1 开始，不跟上一个文件连号"""
+    bi, src, zh, srt, lrc = [], [], [], [], []
+    for n, (t, s, e, z) in enumerate(segs, 1):
+        src.append(t)
+        bi.append(t)
+        srt += [str(n), f"{A.fmt_ts(s)} --> {A.fmt_ts(e)}", t] + ([z] if z else []) + [""]
+        lrc.append(f"{A.fmt_lrc(s)}{t}")
+        if z:
+            bi.append(z)
+            zh.append(z)
+            lrc.append(f"{A.fmt_lrc(s)}{z}")
+    return "\n".join(srt), "\n".join(lrc), bi, src, zh
+
+
 def save_edited(text):
-    """保存界面上的编辑结果：双语 / 原文 / 译文 三份 txt，同时把字幕、歌词页签同步刷成改后的内容"""
+    """保存界面上的编辑结果：双语 / 原文 / 译文 txt，外加真正写盘的 srt 与 lrc"""
     if not text or not text.strip():
         return "框里是空的，没有可保存的内容", gr.update(), gr.update(), gr.update()
 
-    blocks = parse_bilingual(text)
     ref = {b["name"]: b for b in _LAST}
+    blocks = parse_bilingual(text, ref)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     saved, total, srt_all, lrc_all = [], 0, [], []
-    n = 0
+    kinds = []       # 实际写出的文件类型，提示里按真实结果说
+    no_ref = 0
 
-    for name, pairs in blocks:
+    def _kind(k):
+        if k not in kinds:
+            kinds.append(k)
+
+    for name, pairs, mode, segs_ref in blocks:
         if not pairs:
             continue
         base = os.path.splitext(os.path.basename(name))[0] or "手工修改"
-        segs = _timeline(pairs, ref.get(name, {}).get("segs"))
+        segs = _timeline(pairs, segs_ref)
+        if name not in ref:
+            no_ref += 1
         total += len(segs)
 
-        bi_txt, src_txt, zh_txt = [], [], []
-        srt_body, lrc_body = [], []
-        for t, s, e, z in segs:
-            n += 1
-            bi_txt.append(t)
-            src_txt.append(t)
-            if z:
-                bi_txt.append(z)
-                zh_txt.append(z)
-            srt_body += [str(n), f"{A.fmt_ts(s)} --> {A.fmt_ts(e)}", t] + ([z] if z else []) + [""]
-            lrc_body.append(f"{A.fmt_lrc(s)}{t}")
-            if z:
-                lrc_body.append(f"{A.fmt_lrc(s)}{z}")
-
-        for tag, lines in (("双语", bi_txt), ("原文", src_txt), ("译文", zh_txt)):
-            if tag == "译文" and not zh_txt:
+        srt_body, lrc_body, bi, src, zh = _fmt_segs_body(segs)
+        for tag, lines in (("双语", bi), ("原文", src), ("译文", zh)):
+            if not lines:
+                continue
+            if tag == "双语" and not zh:      # 单语稿没有对照，双语文件等于原文，不重复写
                 continue
             p = os.path.join(A.OUTPUT, f"{base}_{stamp}_{tag}.txt")
             with open(p, "w", encoding="utf-8-sig") as f:
                 f.write("\n".join(lines) + "\n")
             saved.append(p)
+            _kind(tag)
+        for ext, tag, body in ((".srt", "字幕", srt_body), (".lrc", "歌词", lrc_body)):
+            if not body:
+                continue
+            p = os.path.join(A.OUTPUT, f"{base}_{stamp}{ext}")
+            with open(p, "w", encoding="utf-8-sig") as f:
+                f.write(body.rstrip() + "\n")
+            saved.append(p)
+            _kind(tag)
 
-        srt_all.append(f"===== {name} =====\n" + "\n".join(srt_body))
-        lrc_all.append(f"===== {name} =====\n" + "\n".join(lrc_body))
+        srt_all.append(f"===== {name} =====\n{srt_body}")
+        lrc_all.append(f"===== {name} =====\n{lrc_body}")
 
     if not total:
         return "框里是空的，没有可保存的内容", gr.update(), gr.update(), gr.update()
 
-    # 保存出来的 txt 也挂到"生成文件"页签里，跟识别产物放一起
+    # 保存出来的文件也挂到"生成文件"页签里，跟识别产物放一起
     for p in saved:
         if p not in _DOWNLOADS:
             _DOWNLOADS.append(p)
 
-    msg = f"已保存 · {len(saved)} 个文件（双语 / 原文 / 译文），{total} 句，都在 output 目录"
+    msg = f"已保存 · {len(saved)} 个文件（{' / '.join(kinds)}），{total} 句，都在 output 目录"
+    if no_ref:
+        msg += f"。其中 {no_ref} 段没有识别记录，时间轴按总时长均分"
     return msg, "\n".join(srt_all), "\n".join(lrc_all), list(_DOWNLOADS)
 
 
-def translate_current(cur_log):
-    """只翻译：拿上一次识别好的句子去翻，不重跑识别。
-    识别结果、时间轴一律不动，只把译文补上，并重写双语 / 原文 / 译文三份文件。"""
+def translate_current(cur_log, cur_text=None):
+    """只翻译：默认翻界面框里正在编辑的文本，没有就翻上一次识别结果，都不重跑识别。
+    时间轴沿用原句；句子数变过就按该段的总时长均分。翻完重写 txt / srt / lrc。"""
     logs = [l for l in (cur_log or "").splitlines() if l.strip()]
     while logs and (logs[-1].startswith("总耗时") or logs[-1].startswith("识别到")
                     or logs[-1].startswith("结果已更新")):
@@ -1031,18 +1069,30 @@ def translate_current(cur_log):
     def keep():
         return (gr.update(),) * 4
 
-    todo = [b for b in _LAST if b.get("segs")]
-    if not todo:
+    # 优先翻界面里编辑过的文本；框里是空的才退回上次识别结果
+    ref = {b["name"]: b for b in _LAST}
+    src_blocks = []          # [(名字, [(原文, 旧译文)], 参考时间轴)]
+    from_text = False
+    if cur_text and cur_text.strip():
+        for nm, pairs, _mode, segs_ref in parse_bilingual(cur_text, ref):
+            if pairs:
+                src_blocks.append((nm, pairs, segs_ref))
+        from_text = bool(src_blocks)
+    if not src_blocks:
+        for b in _LAST:
+            if b.get("segs"):
+                src_blocks.append((b["name"], [(t, "") for (t, _, _) in b["segs"]], b["segs"]))
+    if not src_blocks:
         log("⚠️ 还没有识别结果，先跑一次识别，再来点这个按钮")
         yield (snap(),) + keep()
         return
 
-    total = sum(len(b["segs"]) for b in todo)
-    log(f"只翻译当前文本（{total} 句），识别结果不动")
+    total = sum(len(p) for _, p, _ in src_blocks)
+    log(f"只翻译{'当前编辑的文本' if from_text else '上次识别结果'}（{total} 句），识别不重跑")
     yield (snap(),) + keep()
 
     pr = get_proofreader(log)
-    texts_all = [t for b in todo for (t, _, _) in b["segs"]]
+    texts_all = [t for _, pairs, _ in src_blocks for (t, _z) in pairs]
     box = {}
 
     def work():
@@ -1065,15 +1115,17 @@ def translate_current(cur_log):
         yield (snap(),) + keep()
         return
 
-    text_parts, srt_parts, lrc_parts, new_files = [], [], [], []
+    text_parts, srt_parts, lrc_parts, new_files, new_last = [], [], [], [], []
     k = 0
-    for b in todo:
-        n = len(b["segs"])
+    for name, pairs, segs_ref in src_blocks:
+        segs4 = _timeline(pairs, segs_ref)
+        n = len(segs4)
         zh = zh_all[k:k + n]
         k += n
-        b["zh"] = zh
+        segs3 = [(t, s, e) for (t, s, e, _z) in segs4]
+        new_last.append({"name": name, "segs": segs3, "zh": zh})
         try:
-            outs = A.save_all_bi(b["segs"], zh, b["name"])
+            outs = A.save_all_bi(segs3, zh, name)
         except Exception as exc:
             log(f"⚠️ 写文件失败：{type(exc).__name__}: {exc}")
             outs = {}
@@ -1085,18 +1137,20 @@ def translate_current(cur_log):
             if p:
                 new_files.append(p)
         blk = []
-        for i, (t, _, _) in enumerate(b["segs"]):
+        for i, (t, _, _) in enumerate(segs3):
             blk.append(t)
             if i < len(zh) and zh[i]:
                 blk.append(zh[i])
-        text_parts.append(f"===== {b['name']} =====\n" + "\n".join(blk))
+        text_parts.append(f"===== {name} =====\n" + "\n".join(blk))
         if outs.get("srt"):
-            srt_parts.append(f"===== {b['name']} =====\n"
+            srt_parts.append(f"===== {name} =====\n"
                              + open(outs["srt"], encoding="utf-8-sig").read())
         if outs.get("lrc"):
-            lrc_parts.append(f"===== {b['name']} =====\n"
+            lrc_parts.append(f"===== {name} =====\n"
                              + open(outs["lrc"], encoding="utf-8-sig").read())
 
+    # 让后续的保存、再翻译都基于刚翻好的这一版
+    _LAST[:] = new_last
     got = sum(1 for z in zh_all if z)
     log(f"翻译完成：{got}/{len(zh_all)} 句有译文")
     status = "\n".join(logs) + "\n\n识别结果没重跑，译文已补进文字稿 / 字幕 / 歌词"
@@ -1231,8 +1285,8 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
     save_btn.click(save_edited, inputs=[text_out],
                    outputs=[save_info, srt_out, lrc_out, dl_out])
 
-    # 只翻译：不重跑识别，把上一次的结果补上中文
-    trans_btn.click(translate_current, inputs=[status_box],
+    # 只翻译：翻界面上编辑过的文本，不重跑识别
+    trans_btn.click(translate_current, inputs=[status_box, text_out],
                     outputs=[status_box, text_out, srt_out, lrc_out, dl_out],
                     show_progress="hidden"
                     ).then(lambda: None, js=SCROLL_LOG_JS, inputs=None, outputs=[])

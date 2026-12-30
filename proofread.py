@@ -94,12 +94,45 @@ def apply_rules(text, rules):
     return new, hits
 
 
-def _pick_model():
-    for name in MODEL_CANDIDATES:
-        p = os.path.join(MODELS, name)
-        if os.path.exists(p):
-            return p
-    return None
+# 8B 全量 offload 约需 5.5 GB（权重 4.68 GB + 上下文缓存），再留 2 GB 给 Whisper 和桌面
+# 低于这个数就直接选 4B，省掉一次注定失败的加载和 10 秒等待
+VRAM_8B_MB = 7600
+
+
+def _gpu_free_mb():
+    """当前显卡空闲显存（MB）；读不到返回 None"""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if out.returncode != 0:
+            return None
+        vals = [int(x) for x in out.stdout.split() if x.strip().isdigit()]
+        return max(vals) if vals else None
+    except Exception:
+        return None
+
+
+def _pick_model(log=None):
+    """按空闲显存挑校对模型：够就 8B，不够直接用 4B"""
+    found = [os.path.join(MODELS, n) for n in MODEL_CANDIDATES
+             if os.path.exists(os.path.join(MODELS, n))]
+    if not found:
+        return None
+    if len(found) == 1:
+        return found[0]
+    note = log or (lambda m: None)
+    free = _gpu_free_mb()
+    if free is None:
+        note("  读不到显存信息，先试 8B")
+        return found[0]
+    if free >= VRAM_8B_MB:
+        note(f"  空闲显存 {free / 1024:.1f} GB，用 8B 校对")
+        return found[0]
+    note(f"  空闲显存只有 {free / 1024:.1f} GB，直接用 4B 校对")
+    return found[1]
 
 
 def _post(host, port, body, timeout=120):
@@ -139,7 +172,7 @@ class Proofreader:
     def __init__(self, log=print, model_path=None, port=PORT):
         self.log = log
         self.port = port
-        self.model_path = model_path or _pick_model()
+        self.model_path = model_path or _pick_model(log)
         self.proc = None
         self.failed = set()      # 启动失败过的模型路径，避免反复重试
         self._logf = None
@@ -200,9 +233,15 @@ class Proofreader:
         if not os.path.exists(SERVER_EXE):
             self.log("  未找到 llama-server.exe，跳过 AI 校对")
             return False
-        cands = [os.path.join(MODELS, n) for n in MODEL_CANDIDATES
-                 if os.path.exists(os.path.join(MODELS, n))
-                 and os.path.join(MODELS, n) not in self.failed]
+        # 先试预选模型（显存不够时已经是 4B），其余候选留作兜底
+        order = []
+        if self.model_path and os.path.exists(self.model_path):
+            order.append(self.model_path)
+        for n in MODEL_CANDIDATES:
+            p = os.path.join(MODELS, n)
+            if os.path.exists(p) and p not in order:
+                order.append(p)
+        cands = [p for p in order if p not in self.failed]
         if not cands:
             if self.failed:
                 self.log("  校对模型都启动失败过，本次跳过 AI 校对")

@@ -1,6 +1,6 @@
 # 听写台 · Speech2Text
 
-完全跑在本机的语音 / 视频转文字工具。Whisper large-v3 与 Paraformer 双引擎自动选路，本地 Qwen3 模型负责逐句校对、中文断句重标点和中英双语翻译。**全程不联网，音频不出本机。**
+完全跑在本机的语音 / 视频转文字工具。Whisper large-v3 与 Paraformer 双引擎自动选路，本地 Qwen3 模型负责逐句校对、中文断句重标点和中英双语翻译。**安装模型后可完全离线运行，音频不出本机。**
 
 由 mianhua007 和豆包（Doubao）共同完成，见文末。
 
@@ -55,7 +55,7 @@ flowchart LR
 - **系统**：Windows 10 / 11。启动脚本是 `.bat`，代码本身跨平台，其他系统需自行换成 shell 脚本
 - **Python**：3.10（实测 3.10.11）
 - **显卡（可选）**：NVIDIA GPU。Whisper 走 CTranslate2 + CUDA float16；Paraformer 走 CPU 版 onnxruntime。没有 GPU 会自动退到 CPU int8，能用但慢 5–10 倍
-- **显存**：Qwen3-8B-Q4_K_M 约需 5 GB；装不下时把 `Qwen3-4B-Q4_K_M.gguf` 一并放进 `models/`，8B 加载失败会自动换 4B 重试
+- **显存**：Qwen3-8B-Q4_K_M 约需 5.5 GB。启动校对前会读一次空闲显存：够 7.6 GB 用 8B，不够直接用 4B（两者都放进 `models/` 才会自动挑），加载失败还会再兜底一次
 - **磁盘**：模型约 10 GB
 
 ## 安装
