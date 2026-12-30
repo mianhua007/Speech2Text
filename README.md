@@ -28,13 +28,9 @@
 
 ## 界面
 
-| 双语对照 | 生成文件 |
-|---|---|
-| ![](screenshots/01-bilingual.png) | ![](screenshots/04-files.png) |
-
-| 空态（自动检测语种） | 只翻译按钮 |
-|---|---|
-| ![](screenshots/03-options.png) | ![](screenshots/02-translate-button.png) |
+| 双语对照 | 生成文件 | 空态（自动检测语种） |
+|---|---|---|
+| ![](screenshots/01-bilingual.png) | ![](screenshots/04-files.png) | ![](screenshots/03-options.png) |
 
 ## 工作流程
 
@@ -132,7 +128,7 @@ faster-whisper 的模型直接下整个仓库的 `config.json`、`preprocessor_c
 | 任务 | 耗时 |
 |---|---|
 | 33 秒英文，不翻译（含 AI 校对） | 24.2 s |
-| 33 秒英文，含双语翻译 | 26.6 s |
+| 33 秒英文，含双语翻译 | 27.6 s |
 | 同上，模型已热加载 | 8.0 s |
 | 跑完后点「只翻译」补 9 句中文 | 15 s（不重跑识别） |
 
