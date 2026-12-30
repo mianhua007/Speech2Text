@@ -891,8 +891,7 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
             blk = []
             for i, (t, _, _) in enumerate(segs):
                 blk.append(t)
-                if i < len(zh) and zh[i]:
-                    blk.append(zh[i])
+                blk.append(zh[i] if (i < len(zh) and zh[i]) else NO_TRANS)
             all_text.append("\n".join(blk))
         else:
             all_text.append("\n".join(t for t, _, _ in segs))
@@ -915,6 +914,10 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
 
 _LAST = []   # 本进程最近一次识别结果：[{name, segs, zh}]，编辑保存时用来还原时间轴
 _DOWNLOADS = []   # 本进程最近一次的产物列表，编辑保存后往里追加
+
+# 双语稿里某句没翻译出来时的占位符。留着它，界面上的「原文一行、译文一行」才不会
+# 因为缺了一行而整体错位；保存和导出时会把它当成空译文，不会写进成品文件。
+NO_TRANS = "[未翻译]"
 
 # 语种代码 → 中文名，只用来在日志里说话
 _LANG_CN = {"zh": "中文", "yue": "粤语", "en": "英文", "ja": "日文", "ko": "韩文",
@@ -954,6 +957,8 @@ def parse_bilingual(text, ref=None):
         if mode == "bi":
             pairs = [(ls[i], ls[i + 1] if i + 1 < len(ls) else "")
                      for i in range(0, len(ls), 2)]
+            # 界面上的「[未翻译]」只是占位，成品文件里不该出现
+            pairs = [(t, "" if z.strip() == NO_TRANS else z) for t, z in pairs]
         else:
             pairs = [(ln, "") for ln in ls]
         out.append((nm, pairs, mode, segs))
@@ -1000,6 +1005,7 @@ def save_edited(text):
     saved, total, srt_all, lrc_all = [], 0, [], []
     kinds = []       # 实际写出的文件类型，提示里按真实结果说
     no_ref = 0
+    reshaped = 0     # 句数和识别记录对不上（用户增删过行）的段数
 
     def _kind(k):
         if k not in kinds:
@@ -1012,6 +1018,8 @@ def save_edited(text):
         segs = _timeline(pairs, segs_ref)
         if name not in ref:
             no_ref += 1
+        elif segs_ref and len(pairs) != len(segs_ref):
+            reshaped += 1
         total += len(segs)
 
         srt_body, lrc_body, bi, src, zh = _fmt_segs_body(segs)
@@ -1048,6 +1056,8 @@ def save_edited(text):
     msg = f"已保存 · {len(saved)} 个文件（{' / '.join(kinds)}），{total} 句，都在 output 目录"
     if no_ref:
         msg += f"。其中 {no_ref} 段没有识别记录，时间轴按总时长均分"
+    if reshaped:
+        msg += f"。{reshaped} 段的句数和识别记录不同，时间轴按该段总时长均分"
     return msg, "\n".join(srt_all), "\n".join(lrc_all), list(_DOWNLOADS)
 
 
@@ -1139,8 +1149,7 @@ def translate_current(cur_log, cur_text=None):
         blk = []
         for i, (t, _, _) in enumerate(segs3):
             blk.append(t)
-            if i < len(zh) and zh[i]:
-                blk.append(zh[i])
+            blk.append(zh[i] if (i < len(zh) and zh[i]) else NO_TRANS)
         text_parts.append(f"===== {name} =====\n" + "\n".join(blk))
         if outs.get("srt"):
             srt_parts.append(f"===== {name} =====\n"
