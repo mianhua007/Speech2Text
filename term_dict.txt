@@ -1,0 +1,22 @@
+# 术语词典：语音识别后统一写法（左边=模型/识别常见形态，不区分大小写，右边=标准写法）
+funasr=FunASR
+paraformer=Paraformer
+sensevoice=SenseVoice
+whisper=Whisper
+qwen=Qwen
+pytorch=PyTorch
+onnx=ONNX
+onnxruntime=ONNX Runtime
+gradio=Gradio
+llama=LLaMA
+llama.cpp=llama.cpp
+github=GitHub
+python=Python
+windows=Windows
+ffmpeg=FFmpeg
+cuda=CUDA
+gpu=GPU
+cpu=CPU
+vad=VAD
+srt=SRT
+lrc=LRC

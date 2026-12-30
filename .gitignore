@@ -1,0 +1,35 @@
+# ---- 模型权重：约 10 GB，不进仓库，下载方法见 README ----
+models/
+*.gguf
+
+# ---- 第三方可执行文件：llama.cpp 二进制，自行下载，见 README ----
+tools/
+
+# ---- Python 虚拟环境 ----
+venv/
+.venv/
+
+# ---- 运行产物与测试素材 ----
+output/
+input/
+
+# ---- 缓存 ----
+__pycache__/
+*.py[cod]
+
+# ---- 日志 ----
+*.log
+*.err
+
+# ---- 过程截图：只提交 screenshots/ 下的精选，其余留在本地 ----
+界面预览*.png
+
+# ---- 本机专属说明与备份 ----
+使用说明.txt
+迁移到笔记本_说明.txt
+*.bak
+
+# ---- 系统垃圾 ----
+Thumbs.db
+desktop.ini
+.DS_Store
