@@ -561,9 +561,10 @@ def transcribe_file(path, kind="auto", language=None, log=print, progress=None):
         try:
             lang, prob = detect_language(path, log=log)
             log(f"  检测语种：{lang}（置信度 {prob:.2f}）")
-            kind = "zh" if lang in ("zh", "yue", "ja") and prob >= 0.4 else "whisper"
+            # 只有中文 / 粤语交给 Paraformer；日语等其他语种一律走 Whisper
+            kind = "zh" if lang in ("zh", "yue") and prob >= 0.4 else "whisper"
             if kind == "whisper":
-                language = None if lang in ("zh",) else lang
+                language = None if lang in ("zh", "yue") else lang
         except Exception as exc:
             log(f"  语种检测失败（{exc}），默认用中文引擎")
             kind = "zh"

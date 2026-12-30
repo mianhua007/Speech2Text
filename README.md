@@ -55,7 +55,7 @@ flowchart LR
 - **系统**：Windows 10 / 11。启动脚本是 `.bat`，代码本身跨平台，其他系统需自行换成 shell 脚本
 - **Python**：3.10（实测 3.10.11）
 - **显卡（可选）**：NVIDIA GPU。Whisper 走 CTranslate2 + CUDA float16；Paraformer 走 CPU 版 onnxruntime。没有 GPU 会自动退到 CPU int8，能用但慢 5–10 倍
-- **显存**：Qwen3-8B-Q4_K_M 约需 5 GB；装不下就把 `Qwen3-4B-Q4_K_M.gguf` 放进 models/，`_pick_model()` 会自动降级
+- **显存**：Qwen3-8B-Q4_K_M 约需 5 GB；装不下时把 `Qwen3-4B-Q4_K_M.gguf` 一并放进 `models/`，8B 加载失败会自动换 4B 重试
 - **磁盘**：模型约 10 GB
 
 ## 安装
@@ -85,9 +85,30 @@ venv\Scripts\pip install -r requirements.txt
 ```bat
 pip install modelscope
 modelscope download --model iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-onnx --local_dir models/paraformer-zh
+modelscope download --model iic/speech_fsmn_vad_zh-cn-16k-common-onnx --local_dir models/vad-zh
+modelscope download --model iic/punc_ct-transformer_zh-cn-common-vocab272727-onnx --local_dir models/punc-zh
 ```
 
-faster-whisper 的模型直接下整个仓库的 `config.json`、`preprocessor_config.json`、`model.bin`、`tokenizer.json`、`vocabulary.json` 五个文件放进 `models/faster-whisper-large-v3/` 即可。
+用 Python 也行（断点续传更省心）：
+
+```python
+from modelscope import snapshot_download
+for mid, dst in [
+    ("iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-onnx", "models/paraformer-zh"),
+    ("iic/speech_fsmn_vad_zh-cn-16k-common-onnx", "models/vad-zh"),
+    ("iic/punc_ct-transformer_zh-cn-common-vocab272727-onnx", "models/punc-zh"),
+]:
+    snapshot_download(mid, local_dir=dst)
+```
+
+Whisper 的模型不在 ModelScope，从 HuggingFace 下整个仓库的 `config.json`、`preprocessor_config.json`、`model.bin`、`tokenizer.json`、`vocabulary.json` 五个文件，放进 `models/faster-whisper-large-v3/`：
+
+```bat
+pip install huggingface_hub
+huggingface-cli download Systran/faster-whisper-large-v3 --local-dir models/faster-whisper-large-v3
+```
+
+VAD 和标点模型必须包含名为 `model_quant.onnx` 的量化文件，程序按这个名字加载；只放了 `model.onnx` 的非量化仓库不能用。
 
 ### 3. 校对 / 翻译服务（可选）
 
@@ -167,7 +188,7 @@ Speech2Text/
 | 组件 | 许可 |
 |---|---|
 | [openai/whisper](https://github.com/openai/whisper)（代码 MIT，`large-v3` 权重 Apache-2.0） | MIT / Apache-2.0 |
-| [SYSTRAN/faster-whisper](https://github.com/SYSTRAN/faster-whisper)、CTranslate2 | MIT / MPL-2.0 |
+| [SYSTRAN/faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[CTranslate2](https://github.com/OpenNMT/CTranslate2) | MIT / MIT |
 | [FunASR](https://github.com/modelscope/FunASR)（工具包 MIT）、Paraformer / FSMN-VAD / CT-Transformer 权重 | MIT / Apache-2.0 |
 | [Qwen3](https://github.com/QwenLM/Qwen3) 权重 | Apache-2.0 |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT |
@@ -185,7 +206,7 @@ Speech2Text/
 - **文字纠错**：让模型找出错词，由程序核对原文并完成替换，保留说话者原本的表达。
 - **标点处理**：加入标点后逐字核对文本，有改动就恢复原文。
 - **双语翻译**：逐行处理和校验，保证原文与译文的位置对应。
-- **运行优化**：根据显存情况自动选择模型，合理分配 CPU 和 GPU 资源，处理端口占用及模型缺失等问题。
+- **运行优化**：校对模型启动失败时自动回退到更小的模型，合理分配 CPU 和 GPU 资源，处理端口占用及模型缺失等问题。
 - **界面调整**：根据实际使用感受，反复调整布局、字号、按钮和各种交互细节。
 
 ## 关于作者

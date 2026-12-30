@@ -12,6 +12,9 @@ import traceback
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
+# 彻底关掉 Gradio 使用统计：必须在 import gradio 之前设置，它只在导入时读一次
+os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
+
 import gradio as gr
 import asr_engine as A
 import proofread as P
@@ -1121,7 +1124,7 @@ APPBAR = """
 SEC = '<div class="sec{}">{}</div>'
 
 
-with gr.Blocks(title="听写台") as demo:
+with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
     gr.HTML(APPBAR)
 
     with gr.Row(equal_height=False, elem_classes=["workspace"]):

@@ -141,39 +141,89 @@ class Proofreader:
         self.port = port
         self.model_path = model_path or _pick_model()
         self.proc = None
+        self.failed = set()      # 启动失败过的模型路径，避免反复重试
+        self._logf = None
         self.terms = load_term_dict()
         self.rules = load_rules()
         self.stats = {"calls": 0, "fixes": 0, "rejected": 0}
 
     # ---------- 服务管理 ----------
-    def ensure_server(self):
-        if _health(HOST, self.port):
-            self.log("  校对服务已在运行")
-            return True
-        if not self.model_path or not os.path.exists(self.model_path):
-            self.log("  未找到校对模型（models 下没有 Qwen3-8B / Qwen3-4B），跳过 AI 校对")
-            return False
-        if not os.path.exists(SERVER_EXE):
-            self.log("  未找到 llama-server.exe，跳过 AI 校对")
-            return False
-        mname = os.path.basename(self.model_path).replace(".gguf", "")
+    def _tail_log(self):
+        """从 llama-server 日志里捞一行像样的失败原因"""
+        try:
+            p = os.path.join(TOOLS, "server_run.log")
+            if not os.path.exists(p):
+                return ""
+            lines = [x.strip() for x in
+                     open(p, encoding="utf-8", errors="replace") if x.strip()]
+            for x in reversed(lines):
+                low = x.lower()
+                if ("error" in low or "out of memory" in low
+                        or "failed" in low or "abort" in low or "cuda" in low):
+                    return x[-150:]
+            return ""
+        except Exception:
+            return ""
+
+    def _start_one(self, path):
+        """启动指定模型，健康检查通过返回 True；进程提前退出或超时返回 False"""
+        mname = os.path.basename(path).replace(".gguf", "")
         self.log(f"  启动校对服务 {mname}（首次加载约 5-15 秒）…")
-        logf = open(os.path.join(TOOLS, "server_run.log"), "w", encoding="utf-8")
+        self._logf = open(os.path.join(TOOLS, "server_run.log"), "w", encoding="utf-8")
         self.proc = subprocess.Popen(
-            [SERVER_EXE, "-m", self.model_path, "-ngl", "99", "-c", "4096",
+            [SERVER_EXE, "-m", path, "-ngl", "99", "-c", "4096",
              "--port", str(self.port), "--host", HOST, "-t", "6"],
-            cwd=TOOLS, stdout=logf, stderr=subprocess.STDOUT,
+            cwd=TOOLS, stdout=self._logf, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         for _ in range(120):
             if _health(HOST, self.port):
-                self.log("  校对服务就绪")
+                self.log(f"  校对服务就绪（{mname}）")
                 return True
+            if self.proc.poll() is not None:
+                # 进程已经退出，基本就是显存不够或模型文件有问题
+                self._logf.close()
+                self._logf = None
+                self.proc = None
+                tail = self._tail_log()
+                self.log(f"  {mname} 启动失败" + (f"：{tail}" if tail else ""))
+                return False
             time.sleep(1)
-        self.log("  校对服务启动超时")
+        self.log(f"  {mname} 启动超时（120 秒）")
+        self.close()
+        return False
+
+    def ensure_server(self):
+        if _health(HOST, self.port):
+            self.log("  校对服务已在运行")
+            return True
+        if not os.path.exists(SERVER_EXE):
+            self.log("  未找到 llama-server.exe，跳过 AI 校对")
+            return False
+        cands = [os.path.join(MODELS, n) for n in MODEL_CANDIDATES
+                 if os.path.exists(os.path.join(MODELS, n))
+                 and os.path.join(MODELS, n) not in self.failed]
+        if not cands:
+            if self.failed:
+                self.log("  校对模型都启动失败过，本次跳过 AI 校对")
+            else:
+                self.log("  未找到校对模型（models 下没有 Qwen3-8B / Qwen3-4B），跳过 AI 校对")
+            return False
+        for p in cands:
+            if self._start_one(p):
+                self.model_path = p
+                return True
+            self.failed.add(p)   # 8B 显存不够时，这里会自动落到 4B
+        self.log("  所有校对模型都启动失败，本次跳过 AI 校对")
         return False
 
     def close(self):
+        if self._logf:
+            try:
+                self._logf.close()
+            except Exception:
+                pass
+            self._logf = None
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
