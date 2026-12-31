@@ -571,3 +571,66 @@ def transcribe_file(path, kind="auto", language=None, log=print, progress=None):
     eng = get_engine(kind, log=log)
     segs, info = eng.transcribe(path, language=language, log=log, progress=progress)
     return segs, info
+
+
+def transcribe_diarized(path, num_speakers=2, log=print, progress=None):
+    """对话录音专用：先按说话人切出对话轮次，再逐段识别
+
+    实测比"整段识别完再给句子贴说话人"准得多——后者的毛病是 ASR 会把两个人连着说的话
+    并成同一句，贴标签时必然串人。按轮次切音频再识别，一个人一句，边界天然对齐。
+
+    segs 里每句文本已经带上「说话人N：」前缀，后面写 txt / srt 时直接生效。
+    """
+    import diarize as D
+
+    path = str(path)
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+    miss = D.missing_files()
+    if miss:
+        raise RuntimeError("缺少说话人分离模型：" + "、".join(os.path.relpath(p, ROOT) for p in miss))
+
+    t0 = time.time()
+    audio = decode_audio(path)
+    dur = len(audio) / 16000.0
+    log(f"  音频时长 {dur:.1f}s，先做说话人分离…")
+    if progress:
+        progress(0.05, desc="说话人分离")
+
+    dia = D.get_diarizer(num_speakers, log=log)
+    raw = dia.segments(audio)
+    turns = D.merge_turns(raw)
+    if not turns:
+        log("  ⚠️ 没能分出对话轮次，这次退回普通识别")
+        return transcribe_file(path, kind="zh", log=log, progress=progress)
+
+    n_spk = len({t[2] for t in turns})
+    log(f"  分出 {len(raw)} 个语音段，合成 {len(turns)} 个对话轮次，{n_spk} 个说话人")
+    if progress:
+        progress(0.15, desc="逐段识别")
+
+    eng = get_engine("zh", log=log)
+    segs = []
+    for i, (s, e, spk) in enumerate(turns):
+        s2 = max(0.0, s - 0.12)          # 前后各留一点余量，免得切掉首尾轻声字
+        e2 = min(dur, e + 0.12)
+        if e2 - s2 < 0.2:
+            continue
+        clip = audio[int(s2 * 16000):int(e2 * 16000)]
+        if len(clip) < 1600:
+            continue
+        chars = eng._asr_chunk(clip, s2, log)
+        text = "".join(c[0] for c in chars).strip()
+        if not text:
+            continue
+        text = eng._punc(text)
+        if not text:
+            continue
+        segs.append((f"说话人{spk}：{text}", s, e))
+        if progress:
+            progress(0.15 + 0.8 * (i + 1) / len(turns), desc=f"识别 {i + 1}/{len(turns)}")
+
+    cost = time.time() - t0
+    info = {"engine": "Paraformer + 说话人分离", "duration": dur, "cost": cost,
+            "language": "zh", "speakers": n_spk, "turns": len(turns)}
+    return segs, info

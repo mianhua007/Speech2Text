@@ -19,6 +19,7 @@ os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
 import gradio as gr
 import asr_engine as A
 import proofread as P
+import diarize as DR
 
 _PROOF = None
 
@@ -746,9 +747,16 @@ def spin(logs, work, interval=0.36, tail=9):
     return box
 
 
-def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
+def run(files, engine, lang, do_proof, do_trans, diar=False, spk_num="两人", progress=gr.Progress()):
     if not files:
         yield "⚠️ 请先拖入或选择视频 / 音频文件", "", "", "", "", []
+        return
+    # 勾了说话人分离却没装模型时，说清楚缺什么、去哪儿补，别让它跑到一半才报错
+    if diar and not DR.available():
+        miss = "、".join(os.path.relpath(p, A.ROOT) for p in DR.missing_files())
+        yield (f"⚠️ 说话人分离模型不全，缺：{miss}\n"
+               "按 README「安装 → 3. 说话人分离模型」下载这两个文件后重试；"
+               "暂时不想装就把「区分说话人」的勾去掉，其它功能照常"), "", "", "", "", []
         return
     _LAST.clear()
     files = files if isinstance(files, list) else [files]
@@ -795,8 +803,13 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
             got = {}
 
             def _asr(_p=path):
-                got["v"] = A.transcribe_file(_p, kind=kind, language=language, log=log,
-                                             progress=lambda *a, **k: None)
+                if diar:
+                    got["v"] = A.transcribe_diarized(
+                        _p, num_speakers=SPK_COUNT.get(spk_num, 2), log=log,
+                        progress=lambda *a, **k: None)
+                else:
+                    got["v"] = A.transcribe_file(_p, kind=kind, language=language, log=log,
+                                                 progress=lambda *a, **k: None)
 
             for snap in spin(logs, _asr):
                 yield (snap,) + hold()
@@ -810,6 +823,13 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
             log("⚠️ 没有识别到语音内容（可能是纯音乐 / 静音 / 无音轨）")
             yield (live(),) + hold()
             continue
+
+        # 勾了「区分说话人」：先把「说话人N：」前缀摘下来，后面交给 AI 的是干净文本
+        spk_pre = [""] * len(segs)
+        if diar:
+            spk_pre = [m.group(1) if (m := SPK_RE.match(t)) else "" for t, _, _ in segs]
+            segs = [(SPK_RE.sub("", t), s, e) for t, s, e in segs]
+            log("说话人已分好；这次跳过 AI 重新断句和双语翻译，免得打乱说话人边界")
         yield (live(),) + hold()
 
         raw_segs = segs
@@ -867,7 +887,7 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
                         downloads.append(pf)
                     # 重新断句：只调换行位置，一个字不动；校验不过就保持原样
                     # 这套提示词是给中文补标点用的，外语（英文等）不要套，套了会把 Whisper 的句级分段压成一行
-                    if (info or {}).get("language") in ("zh", "yue"):
+                    if (info or {}).get("language") in ("zh", "yue") and not diar:
                         log("AI 重新断句（只调换行位置，不改字）…")
                         yield (live(),) + hold()
                         repb = {}
@@ -892,7 +912,7 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
 
         # AI 翻译成中文：源语言本身就是中文就跳过，不做无意义的往返
         zh = None
-        if do_trans and pr and segs:
+        if do_trans and pr and segs and not diar:
             src_lang = (info or {}).get("language") or ""
             if src_lang in ("zh", "yue"):
                 log(f"识别语种是中文（{src_lang}），跳过翻译")
@@ -910,6 +930,13 @@ def run(files, engine, lang, do_proof, do_trans, progress=gr.Progress()):
                 zh = trb["v"]
                 got_n = sum(1 for z in zh if z)
                 log(f"翻译完成：{got_n}/{len(segs)} 句有译文" if got_n else "⚠️ 翻译没有产出，这轮只给原文")
+
+        # 把说话人前缀拼回去，写出去的 txt / srt 就都带说话人了
+        if diar and any(spk_pre):
+            if len(spk_pre) == len(segs):
+                segs = [(spk_pre[i] + t, s, e) for i, (t, s, e) in enumerate(segs)]
+            else:
+                log("⚠️ 说话人标注和语句行数对不上，这次不标说话人，建议重跑一遍")
 
         bi = bool(zh and any(zh))
         outs = A.save_all_bi(segs, zh, path, info) if bi else A.save_all(segs, path, info)
@@ -949,6 +976,13 @@ _DOWNLOADS = []   # 本进程最近一次的产物列表，编辑保存后往里
 # 双语稿里某句没翻译出来时的占位符。留着它，界面上的「原文一行、译文一行」才不会
 # 因为缺了一行而整体错位；保存和导出时会把它当成空译文，不会写进成品文件。
 NO_TRANS = "[未翻译]"
+
+# 说话人前缀，形如「说话人1：」。只在勾了「区分说话人」时加在每句开头，
+# 交给 AI 校对 / 翻译之前会先剥掉，免得模型把它当成正文改写。
+SPK_RE = re.compile(r"^(说话人\d+：)")
+
+# 下拉文案 → 分离时指定的人数；0 表示不指定，让模型自己判断
+SPK_COUNT = {"两人": 2, "三人": 3, "四人": 4, "自动判断": 0}
 
 # 语种代码 → 中文名，只用来在日志里说话
 _LANG_CN = {"zh": "中文", "yue": "粤语", "en": "英文", "ja": "日文", "ko": "韩文",
@@ -1272,6 +1306,18 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
                 )
                 lang = gr.Dropdown(["自动", "中文", "英文", "日文", "韩文"], value="自动",
                                    label="Whisper 语种", elem_classes=["langsel"])
+                diar_cb = gr.Checkbox(
+                    value=False,
+                    label="区分说话人（通话 / 对话录音）",
+                    elem_classes=["checkrow"],
+                )
+                spk_num = gr.Dropdown(
+                    ["两人", "三人", "四人", "自动判断"],
+                    value="两人",
+                    label="说话人数",
+                    elem_classes=["langsel"],
+                    visible=False,
+                )
             with gr.Column(variant="panel", elem_classes=["blockpanel"]):
                 gr.HTML(SEC.format("", "后处理"), elem_classes=["sechead"])
                 proof_cb = gr.Checkbox(
@@ -1351,10 +1397,13 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
 
     dl_path = gr.Textbox(value="", visible=False, show_label=False)   # 刚存好的文件路径，交给前端触发下载
 
-    btn.click(run, inputs=[files, engine, lang, proof_cb, trans_cb],
+    btn.click(run, inputs=[files, engine, lang, proof_cb, trans_cb, diar_cb, spk_num],
               outputs=[status_box, text_out, srt_out, lrc_out, proof_out, dl_out],
               show_progress="hidden"
               ).then(lambda: None, js=SCROLL_LOG_JS, inputs=None, outputs=[])
+
+    # 勾了「区分说话人」才需要选人数，没勾就收起来，别占版面
+    diar_cb.change(lambda v: gr.update(visible=bool(v)), inputs=[diar_cb], outputs=[spk_num])
 
     # 四个页签的复制按钮：只复制正文，不带 ===== 文件名 ===== 那行
     for _btn, _box in ((copy_text, text_out), (copy_srt, srt_out),

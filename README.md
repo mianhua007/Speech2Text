@@ -1,6 +1,6 @@
 # 听写台 · Speech2Text
 
-完全跑在本机的语音 / 视频转文字工具。Whisper large-v3 与 Paraformer 双引擎自动选路，本地 Qwen3 模型负责逐句校对、中文断句重标点和中英双语翻译。**安装模型后可完全离线运行，音频不出本机。**
+完全跑在本机的语音 / 视频转文字工具。Whisper large-v3 与 Paraformer 双引擎自动选路，本地 Qwen3 模型负责逐句校对、中文断句重标点和中英双语翻译；通话录音还能分辨出谁在说话。**安装模型后可完全离线运行，音频不出本机。**
 
 由 mianhua007 和豆包（Doubao）共同完成，见文末。
 
@@ -22,6 +22,7 @@
 - **中文断句重建**：Whisper 给的流水句会被重新切成适合字幕的长度
 - **AI 校对**：同音字、重复字、英文术语、专有名词。配合 `替换表.txt`（不走模型、秒级硬替换）和 `term_dict.txt`（统一写法）
 - **中英双语对照**：外语音频一行原文、一行中文译文；文本可直接编辑，改完同步写回 SRT / LRC
+- **说话人分离**：通话 / 对话录音勾一下，先按声线切出对话轮次、再逐段单独识别，每行标上「说话人1：」「说话人2：」。两个人隔着半秒接话也不会被并成一句
 - **只翻译按钮**：跑完发现忘了勾翻译，点一下只补译文，不重跑识别
 - **五套输出**：txt / srt / lrc / tsv / json；双语时额外输出「原文」「译文」两套单语版
 - **实时日志**：运行中每行末尾有跳动的小点，长时间任务不会看起来像卡死
@@ -56,7 +57,7 @@ flowchart LR
 - **Python**：3.10（实测 3.10.11）
 - **显卡（可选）**：NVIDIA GPU。Whisper 走 CTranslate2 + CUDA float16；Paraformer 走 CPU 版 onnxruntime。没有 GPU 会自动退到 CPU int8，能用但慢 5–10 倍
 - **显存**：Qwen3-8B-Q4_K_M 约需 5.5 GB。启动校对前会读一次空闲显存：够 7.6 GB 用 8B，不够直接用 4B（两者都放进 `models/` 才会自动挑），加载失败还会再兜底一次
-- **磁盘**：模型约 10 GB
+- **磁盘**：模型约 10 GB；说话人分离另加约 45 MB（可选，见安装第 3 步）
 
 ## 安装
 
@@ -110,7 +111,35 @@ huggingface-cli download Systran/faster-whisper-large-v3 --local-dir models/fast
 
 VAD 和标点模型必须包含名为 `model_quant.onnx` 的量化文件，程序按这个名字加载；只放了 `model.onnx` 的非量化仓库不能用。
 
-### 3. 校对 / 翻译服务（可选）
+### 3. 说话人分离模型（可选，约 45 MB）
+
+只有想给每行标「说话人1 / 说话人2」时才需要。不装照样能转写，只是「区分说话人」那个勾用不了 —— 勾着点开始识别会直接告诉你缺哪个文件，不会跑到一半才报错。
+
+两个模型都来自 sherpa-onnx 的 GitHub Release，纯 CPU 就能跑，不需要 torch。放好之后目录名和文件名必须一致：
+
+| 路径 | 说明 | 大小 |
+|---|---|---|
+| `models/diar-segmentation/model.onnx` | pyannote segmentation-3.0，负责切出「谁在什么时候说话」 | 5.7 MB |
+| `models/diar-embedding/eres2net_base.onnx` | 3D-Speaker ERes2Net base 声纹，负责判断两段是不是同一个人 | 37.8 MB |
+
+```bat
+mkdir models\diar-embedding
+curl -L -o seg.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+curl -L -o models\diar-embedding\eres2net_base.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
+```
+
+`seg.tar.bz2` 要解压后从里面取出 `model.onnx`（同一压缩包里还有 `model.int8.onnx`，本项目用的是前者）。cmd 自带的 `tar` 不支持 bz2，用 7-Zip 解，或者用 Python：
+
+```python
+import glob, pathlib, tarfile
+pathlib.Path("models/diar-segmentation").mkdir(parents=True, exist_ok=True)
+with tarfile.open("seg.tar.bz2") as t:
+    t.extractall("models/_seg_tmp")
+src = glob.glob("models/_seg_tmp/**/model.onnx", recursive=True)[0]
+pathlib.Path("models/diar-segmentation/model.onnx").write_bytes(pathlib.Path(src).read_bytes())
+```
+
+### 4. 校对 / 翻译服务（可选）
 
 不装也能用，只是没有 AI 校对、重标点和双语翻译。装的话：
 
@@ -122,13 +151,13 @@ VAD 和标点模型必须包含名为 `model_quant.onnx` 的量化文件，程�
 | `Qwen3-8B-Q4_K_M.gguf` | 4.68 GB | 首选，14B 实测更差已放弃 |
 | `Qwen3-4B-Q4_K_M.gguf` | 2.33 GB | 显存不足时的降级项 |
 
-### 4. 启动
+### 5. 启动
 
 双击 `1_启动语音转文字.bat`，浏览器打开 `http://127.0.0.1:7860`。
 
 另有 `2_命令行批量转换.bat`（无界面批量跑）和 `3_关闭AI校对服务.bat`（只想腾显存时用，界面继续开着）。
 
-### 5. 停止
+### 6. 停止
 
 用完要收干净，不然校对模型会留在后台一直占着五六 GB 显存。
 
@@ -150,6 +179,8 @@ VAD 和标点模型必须包含名为 `model_quant.onnx` 的量化文件，程�
 | `*_原文.txt` / `.srt` | 只含源语言 |
 | `*_译文.txt` / `.srt` | 只含中文译文 |
 
+勾了「区分说话人」时，txt / srt / lrc / tsv / json 里每条文本的行首都带「说话人N：」，时间轴不变。编号按开口顺序给，先说的人是「说话人1」；想换成真实姓名，直接在文字稿里把这三个字改掉再保存。
+
 界面上每个页签各有一个保存按钮，点完直接下载，不用再去「生成文件」页签里翻：文字稿页签保存全套文件并下载 TXT，SRT 页签保存并下载 `.srt`，LRC 页签保存并下载 `.lrc`。文件同时留在 `output/` 里。
 
 ## 实测性能
@@ -162,13 +193,15 @@ VAD 和标点模型必须包含名为 `model_quant.onnx` 的量化文件，程�
 | 33 秒英文，含双语翻译 | 27.6 s |
 | 同上，模型已热加载 | 8.0 s |
 | 跑完后点「只翻译」补 9 句中文 | 15 s（不重跑识别） |
+| 68 秒双人通话，说话人分离 + 识别（含 AI 校对） | 28.2 s（其中分离 14.8 s，纯 CPU） |
 
 ## 目录结构
 
 ```
 Speech2Text/
-├── webui.py            # Gradio 界面、日志流、翻译/保存逻辑（约 1250 行）
-├── asr_engine.py       # 双引擎、断句切分、五种格式写出（约 570 行）
+├── webui.py            # Gradio 界面、日志流、翻译/保存逻辑（约 1400 行）
+├── asr_engine.py       # 双引擎、断句切分、对话录音逐轮识别、五种格式写出（约 640 行）
+├── diarize.py          # 说话人分离：pyannote 分段 + 声纹聚类，切出对话轮次（约 100 行）
 ├── proofread.py        # llama.cpp 服务管理、校对 / 重标点 / 翻译提示词（约 360 行）
 ├── cli.py              # 命令行批量入口
 ├── 1_启动语音转文字.bat
@@ -191,6 +224,8 @@ Speech2Text/
 - 单行字幕按长度硬切（中文 40 字 / 外语 72 字符），极端长句仍可能切在语义中间
 - 「只翻译」依赖内存里的上一次结果，关掉程序后失效，只能重跑
 - 点窗口右上角的 `X` 关程序属于强制结束，退出清理不会执行，校对服务可能残留，需用 `4_停止听写台.bat` 收尾
+- 勾了「区分说话人」时会自动跳过 AI 重新断句和双语翻译：重切句子会把已经对好的说话人轮次打乱，翻译也分不清谁说的。要译文就取消勾选，单独再跑一遍
+- 说话人分离靠声纹聚类，两人音色特别接近、或者有人长时间不说话时，个别短句的归属可能含糊；人数选错了整份稿子的编号都会乱，所以先把「说话人数」选对
 - `.bat` 文件为 GBK 编码以适配中文 cmd 环境
 
 ## 第三方组件与许可
@@ -205,6 +240,7 @@ Speech2Text/
 | [Qwen3](https://github.com/QwenLM/Qwen3) 权重 | Apache-2.0 |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT |
 | [Gradio](https://github.com/gradio-app/gradio) | Apache-2.0 |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)、[pyannote](https://github.com/pyannote/pyannote-audio) segmentation-3.0 权重、[3D-Speaker](https://github.com/modelscope/3D-Speaker) ERes2Net 声纹权重 | Apache-2.0 / MIT / Apache-2.0 |
 
 模型权重需自行下载，各自遵循其模型卡上的许可条款。
 
@@ -218,6 +254,7 @@ Speech2Text/
 - **文字纠错**：让模型找出错词，由程序核对原文并完成替换，保留说话者原本的表达。
 - **标点处理**：加入标点后逐字核对文本，有改动就恢复原文。
 - **双语翻译**：逐行处理和校验，保证原文与译文的位置对应。
+- **对话录音**：先分辨谁在说话、按轮次切开再逐段识别，两个人接话时不会并成一句；同时把 AI 重新断句和翻译让开，免得打乱已经分好的轮次。
 - **运行优化**：校对模型启动失败时自动回退到更小的模型，合理分配 CPU 和 GPU 资源，处理端口占用及模型缺失等问题。
 - **界面调整**：根据实际使用感受，反复调整布局、字号、按钮和各种交互细节。
 

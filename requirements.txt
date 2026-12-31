@@ -77,6 +77,8 @@ scipy==1.15.3
 semantic-version==2.10.0
 sentencepiece==0.2.3
 shellingham==1.5.4
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
 six==1.17.0
 soundfile==0.14.0
 soxr==1.2.0
