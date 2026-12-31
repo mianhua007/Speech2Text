@@ -488,8 +488,10 @@ gradio-app { display: block !important; }
 .gradio-container .tbaractions .iconbtn-copy-srt::after { content: "复制字幕"; }
 .gradio-container .tbaractions .iconbtn-copy-lrc::after { content: "复制歌词"; }
 .gradio-container .tbaractions .iconbtn-copy-proof::after { content: "复制清单"; }
-.gradio-container .tbaractions .iconbtn-save::after { content: "保存为 TXT / SRT / LRC"; }
+.gradio-container .tbaractions .iconbtn-save::after { content: "保存全部，下载 TXT"; }
 .gradio-container .tbaractions .iconbtn-trans::after { content: "只翻译当前文本"; }
+.gradio-container .tbaractions .iconbtn-dl-srt::after { content: "保存并下载 SRT"; }
+.gradio-container .tbaractions .iconbtn-dl-lrc::after { content: "保存并下载 LRC"; }
 .gradio-container .tbaractions .iconbtn:hover::after { opacity: 1; }
 /* 保存结果提示独占一行，与正文框留同样间隙 */
 .gradio-container .savebar {
@@ -670,6 +672,21 @@ SCROLL_LOG_JS = r"""
 () => {
   const ta = document.querySelector('.logbox textarea');
   if (ta) { ta.scrollTop = ta.scrollHeight; }
+}
+"""
+
+# 保存完直接把文件交给浏览器下载，不用再去「生成文件」页签找
+DOWNLOAD_JS = r"""
+(path) => {
+  window.__dlJs = (window.__dlJs || []).concat([path]);
+  if (!path) return;
+  const url = '/gradio_api/file=' + path.split('\\').join('/');
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = path.split('\\').pop();
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 """
 
@@ -997,7 +1014,7 @@ def _fmt_segs_body(segs):
 def save_edited(text):
     """保存界面上的编辑结果：双语 / 原文 / 译文 txt，外加真正写盘的 srt 与 lrc"""
     if not text or not text.strip():
-        return "框里是空的，没有可保存的内容", gr.update(), gr.update(), gr.update()
+        return "框里是空的，没有可保存的内容", gr.update(), gr.update(), gr.update(), ""
 
     ref = {b["name"]: b for b in _LAST}
     blocks = parse_bilingual(text, ref)
@@ -1046,7 +1063,7 @@ def save_edited(text):
         lrc_all.append(f"===== {name} =====\n{lrc_body}")
 
     if not total:
-        return "框里是空的，没有可保存的内容", gr.update(), gr.update(), gr.update()
+        return "框里是空的，没有可保存的内容", gr.update(), gr.update(), gr.update(), ""
 
     # 保存出来的文件也挂到"生成文件"页签里，跟识别产物放一起
     for p in saved:
@@ -1058,7 +1075,36 @@ def save_edited(text):
         msg += f"。其中 {no_ref} 段没有识别记录，时间轴按总时长均分"
     if reshaped:
         msg += f"。{reshaped} 段的句数和识别记录不同，时间轴按该段总时长均分"
-    return msg, "\n".join(srt_all), "\n".join(lrc_all), list(_DOWNLOADS)
+
+    # 顺手把主文件（有译文就是双语，没有就是原文）交给前端下载
+    dl = ""
+    for suffix in ("_双语.txt", "_原文.txt", ".txt"):
+        for p in saved:
+            if p.endswith(suffix):
+                dl = p
+                break
+        if dl:
+            break
+    return msg, "\n".join(srt_all), "\n".join(lrc_all), list(_DOWNLOADS), dl
+
+
+def save_view(content, ext):
+    """把 SRT / LRC 页签里当前看到的内容存成文件，返回路径给前端下载"""
+    lines = [ln for ln in (content or "").splitlines() if not ln.startswith("===== ")]
+    body = "\n".join(lines).strip()
+    if not body:
+        return "页签里还没有内容", "", list(_DOWNLOADS)
+
+    stem = "听写台"
+    if _LAST and _LAST[-1].get("name"):
+        stem = os.path.splitext(os.path.basename(_LAST[-1]["name"]))[0] or stem
+    tag = "字幕" if ext == "srt" else "歌词"
+    p = os.path.join(A.OUTPUT, f"{stem}_{tag}_{time.strftime('%Y%m%d_%H%M%S')}.{ext}")
+    with open(p, "w", encoding="utf-8-sig") as f:
+        f.write(body + "\n")
+    if p not in _DOWNLOADS:
+        _DOWNLOADS.append(p)
+    return "已保存并下载", p, list(_DOWNLOADS)
 
 
 def translate_current(cur_log, cur_text=None):
@@ -1261,14 +1307,22 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
                                               placeholder="识别结果会出现在这里，可以直接编辑。")
                     with gr.Tab("SRT 字幕"):
                         with gr.Row(elem_classes=["tbaractions"]):
+                            srt_info = gr.Markdown("", scale=0, elem_classes=["saveinfo"],
+                                                   container=False)
                             copy_srt = gr.Button("", size="sm", scale=0,
                                                  elem_classes=["iconbtn", "iconbtn-copy", "iconbtn-copy-srt"])
+                            dl_srt = gr.Button("", size="sm", scale=0,
+                                               elem_classes=["iconbtn", "iconbtn-save", "iconbtn-dl-srt"])
                         srt_out = gr.Textbox(show_label=False, lines=12,
                                              elem_classes=["scrollbox"], interactive=False)
                     with gr.Tab("LRC 歌词"):
                         with gr.Row(elem_classes=["tbaractions"]):
+                            lrc_info = gr.Markdown("", scale=0, elem_classes=["saveinfo"],
+                                                   container=False)
                             copy_lrc = gr.Button("", size="sm", scale=0,
                                                  elem_classes=["iconbtn", "iconbtn-copy", "iconbtn-copy-lrc"])
+                            dl_lrc = gr.Button("", size="sm", scale=0,
+                                               elem_classes=["iconbtn", "iconbtn-save", "iconbtn-dl-lrc"])
                         lrc_out = gr.Textbox(show_label=False, lines=12,
                                              elem_classes=["scrollbox"], interactive=False)
                     with gr.Tab("校对清单"):
@@ -1281,6 +1335,8 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
                         dl_out = gr.Files(label="TXT / SRT / LRC / TSV / JSON / 校对清单",
                                           elem_classes=["fileout"])
 
+    dl_path = gr.Textbox(value="", visible=False, show_label=False)   # 刚存好的文件路径，交给前端触发下载
+
     btn.click(run, inputs=[files, engine, lang, proof_cb, trans_cb],
               outputs=[status_box, text_out, srt_out, lrc_out, proof_out, dl_out],
               show_progress="hidden"
@@ -1291,8 +1347,18 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
                        (copy_lrc, lrc_out), (copy_proof, proof_out)):
         _btn.click(fn=lambda x: x, js=COPY_JS, inputs=[_box], outputs=[])
 
+    # 保存文字稿：写全套文件，顺手把主文件下载下来
     save_btn.click(save_edited, inputs=[text_out],
-                   outputs=[save_info, srt_out, lrc_out, dl_out])
+                   outputs=[save_info, srt_out, lrc_out, dl_out, dl_path]
+                   ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
+
+    # 字幕 / 歌词页签：把当前看到的内容存成文件并下载
+    dl_srt.click(lambda c: save_view(c, "srt"), inputs=[srt_out],
+                 outputs=[srt_info, dl_path, dl_out]
+                 ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
+    dl_lrc.click(lambda c: save_view(c, "lrc"), inputs=[lrc_out],
+                 outputs=[lrc_info, dl_path, dl_out]
+                 ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
 
     # 只翻译：翻界面上编辑过的文本，不重跑识别
     trans_btn.click(translate_current, inputs=[status_box, text_out],
