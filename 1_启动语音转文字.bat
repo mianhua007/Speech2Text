@@ -25,7 +25,9 @@ echo   ============================================
 echo.
 echo   浏览器会自动打开： http://127.0.0.1:7860
 echo   首次识别要加载模型，稍等几秒
-echo   用完直接关掉这个黑窗口即结束
+echo   关闭方式（任选一种）：
+echo     1. 在本窗口按 Ctrl+C，模型会自动退出
+echo     2. 关掉本窗口后，双击 4_停止听写台.bat 清理残留
 echo.
 
 "%~dp0venv\Scripts\python.exe" "%~dp0webui.py"
@@ -37,4 +39,5 @@ if errorlevel 1 (
 )
 echo.
 echo   服务已停止。
+echo   若显卡显存还占着，双击 4_停止听写台.bat 收尾。
 pause

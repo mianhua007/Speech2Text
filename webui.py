@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+import atexit
 import threading
 import traceback
 
@@ -28,6 +29,19 @@ def get_proofreader(log=print):
     if _PROOF is None:
         _PROOF = P.Proofreader(log=log)
     return _PROOF
+
+
+def _shutdown():
+    """退出时把校对服务一起收掉。不然 llama-server 会留在后台常驻，一直占着显存"""
+    pr = _PROOF
+    if pr is not None:
+        try:
+            pr.close()
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown)
 
 FILE_TYPES = [
     "video", "audio",
