@@ -992,6 +992,29 @@ def run(files, engine, lang, do_proof, do_trans, diar=False, spk_num="两人", p
     yield status, "\n\n".join(all_text), "\n".join(all_srt), "\n".join(all_lrc), proof_text, downloads
 
 
+def run_locked(*args, progress=gr.Progress()):
+    """包一层 run()：任务一开始就把「开始识别」按灰、点不动，跑完（哪怕出错）再放开。
+
+    识别短的三五秒、长的几十分钟，中途再点一次只是进队列，界面上却看不出「已经在跑了」，
+    很容易以为没反应又点几下。校验类的提前返回（没拖文件、缺模型）也走这里，最多闪一下灰。
+    """
+    lock = gr.update(interactive=False)
+    unlock = gr.update(interactive=True)
+    last = None
+    try:
+        for frame in run(*args, progress=progress):
+            last = frame
+            yield frame + (lock,)
+    except Exception as exc:
+        traceback.print_exc()
+        print(f"❌ 任务异常退出：{type(exc).__name__}: {exc}", flush=True)
+        prev = list(last) if last else ["", "", "", "", "", []]
+        prev[0] = (prev[0] + "\n" if prev[0] else "") + f"❌ 任务异常退出：{type(exc).__name__}: {exc}"
+        yield tuple(prev) + (unlock,)
+        return
+    yield (last if last else ("", "", "", "", "", [])) + (unlock,)
+
+
 _LAST = []   # 本进程最近一次识别结果：[{name, segs, zh}]，编辑保存时用来还原时间轴
 _DOWNLOADS = []   # 本进程最近一次的产物列表，编辑保存后往里追加
 
@@ -1502,8 +1525,8 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
 
     dl_path = gr.Textbox(value="", visible=False, show_label=False)   # 刚存好的文件路径，交给前端触发下载
 
-    btn.click(run, inputs=[files, engine, lang, proof_cb, trans_cb, diar_cb, spk_num],
-              outputs=[status_box, text_out, srt_out, lrc_out, proof_out, dl_out],
+    btn.click(run_locked, inputs=[files, engine, lang, proof_cb, trans_cb, diar_cb, spk_num],
+              outputs=[status_box, text_out, srt_out, lrc_out, proof_out, dl_out, btn],
               show_progress="hidden"
               ).then(lambda: None, js=SCROLL_LOG_JS, inputs=None, outputs=[])
 
