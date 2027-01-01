@@ -48,9 +48,20 @@ class Diarizer:
         self.sd = so.OfflineSpeakerDiarization(cfg)
         self.sample_rate = self.sd.sample_rate
 
-    def segments(self, audio):
-        """audio：float32 numpy（16k）→ [(start, end, speaker)]"""
-        res = self.sd.process(audio).sort_by_start_time()
+    def segments(self, audio, on_progress=None):
+        """audio：float32 numpy（16k）→ [(start, end, speaker)]
+
+        on_progress(done, total)：分离过程中的进度回调。长录音在 CPU 上要跑好几分钟，
+        没有它就只剩一句「先做说话人分离…」，看起来像卡死。
+        """
+        def _cb(done, total):
+            try:
+                on_progress(done, total)
+            except Exception:
+                pass
+            return 0                       # 0 = 继续，非 0 才中止
+
+        res = self.sd.process(audio, _cb if on_progress else None).sort_by_start_time()
         return [(float(r.start), float(r.end), int(r.speaker)) for r in res]
 
 

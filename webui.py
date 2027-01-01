@@ -20,6 +20,7 @@ import gradio as gr
 import asr_engine as A
 import proofread as P
 import diarize as DR
+import edit_audio as E
 
 _PROOF = None
 
@@ -508,6 +509,27 @@ gradio-app { display: block !important; }
 .gradio-container .tbaractions .iconbtn-dl-srt::after { content: "保存并下载 SRT"; }
 .gradio-container .tbaractions .iconbtn-dl-lrc::after { content: "保存并下载 LRC"; }
 .gradio-container .tbaractions .iconbtn:hover::after { opacity: 1; }
+/* 剪辑页签：状态说明要能换行，不能像页签工具行那样挤成一行省略号 */
+.gradio-container .clipinfo {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 10px 0 2px 0 !important;
+  min-height: 20px !important;
+}
+.gradio-container .clipinfo .prose,
+.gradio-container .clipinfo p {
+  margin: 0 !important;
+  padding: 0 !important;
+  font-size: 12.5px !important;
+  line-height: 1.65 !important;
+  color: #0d7f5d !important;
+  white-space: normal !important;
+}
+.gradio-container .clipplayer {
+  margin-top: 2px !important;
+}
 /* 保存结果提示独占一行，与正文框留同样间隙 */
 .gradio-container .savebar {
   margin: 12px 0 !important;
@@ -959,7 +981,7 @@ def run(files, engine, lang, do_proof, do_trans, diar=False, spk_num="两人", p
         all_lrc.append(f"===== {name} =====\n{lrc_content}")
         log(f"✅ {info['engine']}｜时长 {info['duration']:.1f}s｜耗时 {info['cost']:.1f}s"
             f"｜{len(segs)} 行字幕")
-        _LAST.append({"name": name, "segs": segs, "zh": zh or []})
+        _LAST.append({"name": name, "path": path, "segs": segs, "zh": zh or []})
         progress((idx + 1) / len(paths), desc="完成")
 
     total = time.time() - t_start
@@ -1155,6 +1177,66 @@ def save_view(content, ext):
     return "已保存并下载", p, list(_DOWNLOADS)
 
 
+def clip_by_text(text, gap_label="0.3 秒（紧凑）"):
+    """按文字稿剪音频：界面上删掉的行，对应那一段从录音里剪掉，剩下的重新拼成一条
+
+    返回 (状态说明, 试听音频, wav 路径, m4a 路径, 文件列表)
+    """
+    keep_files = list(_DOWNLOADS)
+    if not _LAST:
+        return ("还没有识别记录：先跑一次识别，字幕时间轴就是剪辑的依据", None, "", "", keep_files)
+    blk = _LAST[-1]
+    src = blk.get("path") or ""
+    if not src or not os.path.exists(src):
+        return ("找不到这段录音的原始文件了（可能被移走或改名），重新拖进来跑一次识别再来剪辑",
+                None, "", "", keep_files)
+
+    ref = {b["name"]: b for b in _LAST}
+    blocks = parse_bilingual(text or "", ref)
+    pairs, used = [], blk["name"]
+    for nm, ps, _mode, _r in blocks:        # 认准最后识别的那一段，多段稿子也能挑对
+        if nm == blk["name"] and ps:
+            pairs = ps
+            break
+    if not pairs and blocks:
+        nm, ps, _mode, _r = blocks[-1]
+        pairs = ps
+        used = blk["name"] if nm in ("手工修改", "") else nm
+    cur_lines = [p[0] for p in pairs if p[0].strip()]
+    if not cur_lines:
+        return ("文字稿是空的，没有可剪的东西", None, "", "", keep_files)
+
+    gap, keep_gaps = {"0.3 秒（紧凑）": (0.3, False), "0.5 秒": (0.5, False),
+                      "1.0 秒": (1.0, False), "保留原停顿": (0.3, True)}.get(gap_label, (0.3, False))
+    try:
+        r = E.export(src, cur_lines, blk["segs"], A.OUTPUT, gap=gap, keep_gaps=keep_gaps, log=print)
+    except Exception as exc:
+        traceback.print_exc()
+        return (f"剪辑失败：{type(exc).__name__}: {exc}", None, "", "", keep_files)
+
+    # 新的时间轴也写成字幕，跟剪好的音频放一起，改名时两边对得上
+    srt = os.path.splitext(r["paths"]["wav"])[0] + ".srt"
+    try:
+        A.write_srt(r["segs"], srt)
+        r["paths"]["srt"] = srt
+    except Exception as exc:
+        print(f"⚠️ 字幕没写出来：{exc}", flush=True)
+
+    for p in r["paths"].values():
+        if p not in _DOWNLOADS:
+            _DOWNLOADS.append(p)
+
+    saved = r["orig_dur"] - r["new_dur"]
+    msg = (f"{used}：保留 {r['kept']} 句，剪掉 {r['dropped']} 段｜"
+           f"{r['orig_dur']:.1f}s → {r['new_dur']:.1f}s（少了 {saved:.1f}s）")
+    if r["extras"]:
+        msg += f"｜有 {len(r['extras'])} 行是新写的，没有对应的音频，已跳过"
+    msg += "｜文件：" + " / ".join(os.path.basename(p) for p in r["paths"].values()) + "，都在 output 目录"
+    if not r["dropped"]:
+        msg += "｜一行都没删，这次只是把句间静默按选定间隔压掉了"
+    return msg, r["paths"]["wav"], r["paths"].get("wav", ""), r["paths"].get("m4a", ""), list(_DOWNLOADS)
+
+
 def translate_current(cur_log, cur_text=None):
     """只翻译：默认翻界面框里正在编辑的文本，没有就翻上一次识别结果，都不重跑识别。
     时间轴沿用原句；句子数变过就按该段的总时长均分。翻完重写 txt / srt / lrc。"""
@@ -1227,7 +1309,8 @@ def translate_current(cur_log, cur_text=None):
         zh = zh_all[k:k + n]
         k += n
         segs3 = [(t, s, e) for (t, s, e, _z) in segs4]
-        new_last.append({"name": name, "segs": segs3, "zh": zh})
+        _old = next((b for b in _LAST if b["name"] == name), {})
+        new_last.append({"name": name, "path": _old.get("path", ""), "segs": segs3, "zh": zh})
         try:
             outs = A.save_all_bi(segs3, zh, name)
         except Exception as exc:
@@ -1394,6 +1477,28 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
                     with gr.Tab("生成文件"):
                         dl_out = gr.Files(label="TXT / SRT / LRC / TSV / JSON / 校对清单",
                                           elem_classes=["fileout"])
+                    with gr.Tab("剪辑音频"):
+                        gr.HTML(
+                            '<div class="hint">用法：在「文字稿」页签里删掉不要的行（空音、吞字、说废的段落），'
+                            '回到这里点按钮——被删掉的那几行，对应的音频段会被剪掉，剩下的按下面的间隔重新拼成一条，'
+                            '句间静默一并压掉，字幕时间轴跟着重算。</div>',
+                            elem_classes=["hintbox"],
+                        )
+                        clip_gap = gr.Dropdown(
+                            ["0.3 秒（紧凑）", "0.5 秒", "1.0 秒", "保留原停顿"],
+                            value="0.3 秒（紧凑）", label="句间停顿",
+                            elem_classes=["langsel"],
+                        )
+                        clip_btn = gr.Button("按文字稿剪辑并导出", variant="primary",
+                                             elem_classes=["full-btn"])
+                        clip_info = gr.Markdown("", elem_classes=["clipinfo"], container=False)
+                        clip_player = gr.Audio(label="剪辑结果（可直接试听）", type="filepath",
+                                               elem_classes=["clipplayer"])
+                        with gr.Row():
+                            dl_wav = gr.Button("下载 WAV", size="sm")
+                            dl_m4a = gr.Button("下载 M4A", size="sm")
+                        clip_wav = gr.Textbox(value="", visible=False, show_label=False)
+                        clip_m4a = gr.Textbox(value="", visible=False, show_label=False)
 
     dl_path = gr.Textbox(value="", visible=False, show_label=False)   # 刚存好的文件路径，交给前端触发下载
 
@@ -1421,6 +1526,15 @@ with gr.Blocks(title="听写台", analytics_enabled=False) as demo:
                  ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
     dl_lrc.click(lambda c: save_view(c, "lrc"), inputs=[lrc_out],
                  outputs=[lrc_info, dl_path, dl_out]
+                 ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
+
+    # 剪辑音频：文字稿里删了哪几行，就剪掉哪几段，剪完给一段能试听的
+    clip_btn.click(clip_by_text, inputs=[text_out, clip_gap],
+                   outputs=[clip_info, clip_player, clip_wav, clip_m4a, dl_out],
+                   show_progress="hidden")
+    dl_wav.click(lambda p: p, inputs=[clip_wav], outputs=[dl_path]
+                 ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
+    dl_m4a.click(lambda p: p, inputs=[clip_m4a], outputs=[dl_path]
                  ).then(lambda p: p, js=DOWNLOAD_JS, inputs=[dl_path], outputs=[dl_path])
 
     # 只翻译：翻界面上编辑过的文本，不重跑识别

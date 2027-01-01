@@ -591,14 +591,32 @@ def transcribe_diarized(path, num_speakers=2, log=print, progress=None):
         raise RuntimeError("缺少说话人分离模型：" + "、".join(os.path.relpath(p, ROOT) for p in miss))
 
     t0 = time.time()
+    log("  解码音频…")
     audio = decode_audio(path)
     dur = len(audio) / 16000.0
-    log(f"  音频时长 {dur:.1f}s，先做说话人分离…")
+    # 分离跑在 CPU 上，实测 RTF 约 0.22。按 0.25 估个大概，让拿着长录音的人心里有数，
+    # 不然一句「先做说话人分离…」挂在那儿十分钟，谁看都以为卡死了。
+    est_min = dur * 0.25 / 60.0
+    wait = f"约 {est_min:.0f} 分钟" if est_min >= 1 else "不到 1 分钟"
+    log(f"  音频时长 {dur:.1f}s，先做说话人分离（纯 CPU，{wait}）…")
     if progress:
         progress(0.05, desc="说话人分离")
 
+    _pg = {"pct": -1, "t": 0.0}
+
+    def _on_prog(done, total):
+        """分离进度：每 5% 且至少隔 8 秒报一次，既看得见在动，也不至于刷屏"""
+        if not total:
+            return
+        pct = int(done * 100 / total)
+        now = time.time()
+        if pct >= _pg["pct"] + 5 and (now - _pg["t"] >= 8 or pct >= 95):
+            _pg["pct"] = pct
+            _pg["t"] = now
+            log(f"  说话人分离中… {pct}%")
+
     dia = D.get_diarizer(num_speakers, log=log)
-    raw = dia.segments(audio)
+    raw = dia.segments(audio, on_progress=_on_prog)
     turns = D.merge_turns(raw)
     if not turns:
         log("  ⚠️ 没能分出对话轮次，这次退回普通识别")
@@ -611,6 +629,8 @@ def transcribe_diarized(path, num_speakers=2, log=print, progress=None):
 
     eng = get_engine("zh", log=log)
     segs = []
+    # 长录音上百轮，逐轮打日志会刷屏，按十分之一报一次进度
+    step = max(1, len(turns) // 10)
     for i, (s, e, spk) in enumerate(turns):
         s2 = max(0.0, s - 0.12)          # 前后各留一点余量，免得切掉首尾轻声字
         e2 = min(dur, e + 0.12)
@@ -627,6 +647,8 @@ def transcribe_diarized(path, num_speakers=2, log=print, progress=None):
         if not text:
             continue
         segs.append((f"说话人{spk}：{text}", s, e))
+        if i % step == 0 or i == len(turns) - 1:
+            log(f"  逐段识别 {i + 1}/{len(turns)}")
         if progress:
             progress(0.15 + 0.8 * (i + 1) / len(turns), desc=f"识别 {i + 1}/{len(turns)}")
 
